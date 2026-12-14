@@ -40,7 +40,7 @@ function respond(mode, req, body, res) {
   }
   if (mode.mode === "hang") return undefined;
   if (mode.mode === "stall") {
-    res.writeHead(200, { "content-type": "application/pdf" });
+    res.writeHead(mode.status ?? 200, { "content-type": "application/pdf" });
     return res.flushHeaders();
   }
   if (req.headers.authorization !== "Bearer stand-in-key") return sendError(res, 401, "invalid_api_key");

@@ -53,7 +53,38 @@ function apiHint(code: string): string {
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 90_000;
 
-const tmpFolders = new Map<string, string>();
+const tmpFolders = new Map<string, Promise<string>>();
+
+// Read the response body, counting bytes and stopping past maxBytes.
+// Returns null if the body went over the cap; throws on read errors.
+async function readBodyCapped(
+  res: Response,
+  maxBytes: number,
+): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let over = false;
+  try {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        over = true;
+        break;
+      }
+      chunks.push(Buffer.from(chunk));
+    }
+  } finally {
+    if (over) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (over) return null;
+  return Buffer.concat(chunks);
+}
 
 function err(text: string) {
   return { isError: true, content: [{ type: "text" as const, text }] };
@@ -131,14 +162,17 @@ export async function renderPdf(
     } else {
       let cached = tmpFolders.get(tmp);
       if (cached === undefined) {
-        try {
-          cached = await fs.mkdtemp(join(tmp, "pdfrelay-"));
-        } catch {
-          return err(TEXTS.E_MKDIR);
-        }
+        cached = fs.mkdtemp(join(tmp, "pdfrelay-"));
+        cached.catch(() => {
+          if (tmpFolders.get(tmp) === cached) tmpFolders.delete(tmp);
+        });
         tmpFolders.set(tmp, cached);
       }
-      folder = cached;
+      try {
+        folder = await cached;
+      } catch {
+        return err(TEXTS.E_MKDIR);
+      }
     }
 
     // 4. Request.
@@ -175,9 +209,17 @@ export async function renderPdf(
     if (!res.ok) {
       let code: string | undefined;
       try {
-        const parsed = JSON.parse(await res.text()) as { error?: { code?: unknown } };
-        if (typeof parsed?.error?.code === "string") code = parsed.error.code;
-      } catch {
+        const bytes = await readBodyCapped(res, maxBytes);
+        if (bytes === null) {
+          code = undefined;
+        } else {
+          const parsed = JSON.parse(bytes.toString("utf8")) as {
+            error?: { code?: unknown };
+          };
+          if (typeof parsed?.error?.code === "string") code = parsed.error.code;
+        }
+      } catch (e) {
+        if (isTimeout(e)) return err(TEXTS.E_TIMEOUT);
         code = undefined;
       }
       if (code !== undefined && API_CODES.has(code)) {
@@ -189,29 +231,9 @@ export async function renderPdf(
     // 5. Read the whole body, count bytes, then check it is a PDF.
     let bytes: Buffer;
     try {
-      const chunks: Buffer[] = [];
-      let total = 0;
-      let over = false;
-      try {
-        for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-          total += chunk.byteLength;
-          if (total > maxBytes) {
-            over = true;
-            break;
-          }
-          chunks.push(Buffer.from(chunk));
-        }
-      } finally {
-        if (over) {
-          try {
-            await res.body?.cancel();
-          } catch {
-            // ignore
-          }
-        }
-      }
-      if (over) return err(TEXTS.E_SIZE);
-      bytes = Buffer.concat(chunks);
+      const body = await readBodyCapped(res, maxBytes);
+      if (body === null) return err(TEXTS.E_SIZE);
+      bytes = body;
     } catch (e) {
       return err(isTimeout(e) ? TEXTS.E_TIMEOUT : TEXTS.E_NET);
     }

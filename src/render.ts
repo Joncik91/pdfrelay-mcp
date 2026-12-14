@@ -13,8 +13,42 @@ const TEXTS = {
   E_MKDIR: "Could not create the output folder.",
   E_EXISTS: "A file with the generated name already exists; nothing was overwritten.",
   E_WRITE: "Could not write the PDF to the output folder.",
+  E_NET: "Could not reach PDFRelay.",
+  E_TIMEOUT: "PDFRelay did not answer in time.",
+  E_SIZE: "The PDF is over this server's size limit; nothing was saved.",
+  E_NOTPDF: "PDFRelay returned something that is not a PDF; nothing was saved.",
   E_OTHER: "Unexpected error; nothing was saved.",
 };
+
+const API_CODES = new Set([
+  "invalid_request",
+  "invalid_json",
+  "missing_api_key",
+  "invalid_api_key",
+  "revoked_api_key",
+  "expired_api_key",
+  "not_configured",
+  "quota_exceeded",
+  "insufficient_scope",
+  "render_timeout",
+  "payload_too_large",
+  "url_blocked",
+  "rate_limited",
+  "playground_busy",
+  "render_failed",
+  "navigation_failed",
+  "render_busy",
+  "key_store_unavailable",
+  "playground_render_busy",
+]);
+
+function apiHint(code: string): string {
+  if (code.endsWith("_api_key")) return " Check PDFRELAY_API_KEY.";
+  if (code === "quota_exceeded") return " Monthly quota reached; plans at https://www.pdf-relay.com/pricing.";
+  if (["rate_limited", "render_busy", "key_store_unavailable"].includes(code)) return " Try again shortly.";
+  if (code === "url_blocked") return " The URL must be public.";
+  return "";
+}
 
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -23,6 +57,12 @@ const tmpFolders = new Map<string, string>();
 
 function err(text: string) {
   return { isError: true, content: [{ type: "text" as const, text }] };
+}
+
+function isTimeout(e: unknown): boolean {
+  const anyE = e as { name?: unknown; code?: unknown } | null;
+  if (typeof anyE !== "object" || anyE === null) return false;
+  return anyE.name === "TimeoutError" || anyE.name === "AbortError" || anyE.code === 20;
 }
 
 export async function renderPdf(
@@ -119,25 +159,64 @@ export async function renderPdf(
         redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
       });
-    } catch {
-      return err(TEXTS.E_OTHER);
+    } catch (e) {
+      return err(isTimeout(e) ? TEXTS.E_TIMEOUT : TEXTS.E_NET);
     }
-    if (!res.ok) return err(TEXTS.E_OTHER);
 
-    // 5. Read the body, then write the file.
+    if (res.status >= 300 && res.status < 400) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore
+      }
+      return err(`PDFRelay answered with a redirect (${res.status}); it was not followed.`);
+    }
+
+    if (!res.ok) {
+      let code: string | undefined;
+      try {
+        const parsed = JSON.parse(await res.text()) as { error?: { code?: unknown } };
+        if (typeof parsed?.error?.code === "string") code = parsed.error.code;
+      } catch {
+        code = undefined;
+      }
+      if (code !== undefined && API_CODES.has(code)) {
+        return err(`PDFRelay error ${res.status} (${code}).${apiHint(code)}`);
+      }
+      return err(`PDFRelay error ${res.status}.`);
+    }
+
+    // 5. Read the whole body, count bytes, then check it is a PDF.
     let bytes: Buffer;
     try {
       const chunks: Buffer[] = [];
       let total = 0;
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        total += chunk.byteLength;
-        if (total > maxBytes) return err(TEXTS.E_OTHER);
-        chunks.push(Buffer.from(chunk));
+      let over = false;
+      try {
+        for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+          total += chunk.byteLength;
+          if (total > maxBytes) {
+            over = true;
+            break;
+          }
+          chunks.push(Buffer.from(chunk));
+        }
+      } finally {
+        if (over) {
+          try {
+            await res.body?.cancel();
+          } catch {
+            // ignore
+          }
+        }
       }
+      if (over) return err(TEXTS.E_SIZE);
       bytes = Buffer.concat(chunks);
-    } catch {
-      return err(TEXTS.E_OTHER);
+    } catch (e) {
+      return err(isTimeout(e) ? TEXTS.E_TIMEOUT : TEXTS.E_NET);
     }
+
+    if (!bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) return err(TEXTS.E_NOTPDF);
 
     let handle: fs.FileHandle;
     try {

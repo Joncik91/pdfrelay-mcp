@@ -1,0 +1,35 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.pdf-relay/mcp",
+  "version": "0.1.0",
+  "description": "PDFRelay (pdf-relay.com): turn HTML or a public URL into a PDF file from your AI assistant.",
+  "websiteUrl": "https://www.pdf-relay.com/docs#mcp",
+  "repository": {
+    "url": "https://github.com/Joncik91/pdfrelay-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "pdfrelay-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PDFRELAY_API_KEY",
+          "description": "Your PDFRelay API key. Get a free key at https://www.pdf-relay.com/login.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "PDFRELAY_OUTPUT_DIR",
+          "description": "Optional absolute folder where the generated PDFs are saved. Defaults to a new temp folder.",
+          "isRequired": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}

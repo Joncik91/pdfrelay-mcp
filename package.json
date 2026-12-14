@@ -4,9 +4,17 @@
   "description": "PDFRelay MCP server: turn HTML or a public URL into a PDF file from your AI assistant.",
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=20" },
-  "bin": { "pdfrelay-mcp": "dist/index.js" },
-  "files": ["dist", "README.md", "LICENSE"],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "pdfrelay-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
@@ -21,5 +29,10 @@
     "ajv": "^8.0.0",
     "typescript": "5.9.3",
     "vitest": "4.1.12"
+  },
+  "mcpName": "com.pdf-relay/mcp",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Joncik91/pdfrelay-mcp.git"
   }
 }
